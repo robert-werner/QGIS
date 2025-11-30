@@ -128,6 +128,9 @@ QgsMapCanvas::QgsMapCanvas( QWidget *parent )
   : QGraphicsView( parent )
   , mCanvasProperties( new CanvasProperties )
   , mExpressionContextScope( tr( "Map Canvas" ) )
+  , mViewportOnlyMove( false )
+  , mLastViewExtent( QgsRectangle() )
+  , mLayersChangedTime( QDateTime::currentDateTimeUtc() )
 {
   mScene = new QGraphicsScene();
   mLayout = new QgsOverlayWidgetLayout();
@@ -493,6 +496,10 @@ void QgsMapCanvas::setLayersPrivate( const QList<QgsMapLayer *> &layers )
         break;
     }
   }
+
+  // Mark layers as changed for smart refresh optimization
+  mLayersChangedTime = QDateTime::currentDateTimeUtc();
+  mViewportOnlyMove = false;  // Layers changed, not just viewport
 
   QgsDebugMsgLevel( QStringLiteral( "Layers have changed, refreshing" ), 2 );
   emit layersChanged();
@@ -3095,6 +3102,7 @@ void QgsMapCanvas::panActionEnd( QPoint releasePoint )
   c.set( c.x() - dx, c.y() - dy );
   setCenter( c );
 
+  // Full refresh needed when panning is completed
   refresh();
 }
 

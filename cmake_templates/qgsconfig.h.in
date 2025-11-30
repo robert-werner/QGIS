@@ -74,6 +74,9 @@
 #cmakedefine HAVE_OPENCL
 #cmakedefine OPENCL_USE_NEW_HEADER
 
+#cmakedefine HAVE_OPENMP
+
+#cmakedefine HAVE_OPENGL_COMPUTE
 #cmakedefine ENABLE_MODELTEST
 
 #cmakedefine HAVE_3D
@@ -125,4 +128,3 @@
 #cmakedefine HAVE_WEBENGINE
 
 #endif
-

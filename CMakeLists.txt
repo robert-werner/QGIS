@@ -121,6 +121,21 @@ if (USE_OPENCL)
     endif()
 endif()
 
+# Configure OpenMP for parallel processing
+set(HAVE_OPENMP FALSE)
+option(USE_OPENMP "Use OpenMP for parallel processing" ON)
+if (USE_OPENMP)
+    find_package(OpenMP)
+    if(OpenMP_CXX_FOUND)
+        set(HAVE_OPENMP TRUE)
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
+        message(STATUS "OpenMP support enabled for parallel processing")
+    else()
+        message(STATUS "OpenMP not found: parallel processing optimizations disabled")
+        set(HAVE_OPENMP FALSE)
+    endif()
+endif()
+
 # Configure CCache if available
 option(USE_CCACHE "Use ccache" ON)
 if (USE_CCACHE)
@@ -611,6 +626,29 @@ if(WITH_CORE)
   if (WITH_3D)
     find_package(${QT_VERSION_BASE} COMPONENTS 3DCore 3DRender 3DInput 3DLogic 3DExtras REQUIRED)
     set(HAVE_3D TRUE)  # used in qgsconfig.h
+    # Check for OpenGL compute shader support
+    if (NOT MSVC AND NOT BUILD_WITH_QT6)
+      # Try to find OpenGL component
+      find_package(${QT_VERSION_BASE} COMPONENTS OpenGL QUIET)
+      if(${QT_VERSION_BASE}OpenGL_FOUND)
+        try_compile(HAVE_OPENGL_COMPUTE_TEST "${CMAKE_BINARY_DIR}/CMakeFiles" "${CMAKE_SOURCE_DIR}/cmake/test_opengl_compute.cpp"
+          CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${Qt5_DIR}/../../../include"
+          LINK_LIBRARIES Qt5::Core Qt5::OpenGL
+          OUTPUT_VARIABLE OPENGL_COMPUTE_OUTPUT)
+        if (HAVE_OPENGL_COMPUTE_TEST)
+          set(HAVE_OPENGL_COMPUTE TRUE)
+          message(STATUS "OpenGL compute shaders supported for GPU acceleration")
+        else()
+          message(STATUS "OpenGL compute shaders not supported")
+        endif()
+      else()
+        message(STATUS "Qt OpenGL component not found - GPU acceleration disabled")
+        set(HAVE_OPENGL_COMPUTE FALSE)
+      endif()
+    elseif(BUILD_WITH_QT6)
+      message(STATUS "Qt6 detected - OpenGL compute shaders not yet supported")
+      set(HAVE_OPENGL_COMPUTE FALSE)
+    endif()
   endif()
 
   set (WITH_QTWEBENGINE FALSE CACHE BOOL "Enable QtWebEngine support")
@@ -871,12 +909,64 @@ set (AGGRESSIVE_SAFE_MODE FALSE CACHE BOOL "Forces a aggressive safe mode where 
 if(MSVC)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} /utf-8 /std:c++17 /permissive-")
   set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /utf-8 /std:c++17 /permissive-")
-  set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
-  set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
+
+  # MSVC optimized build flags
+  if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} /O2 /Oi /Ot /GL /fp:fast")
+    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} /O2 /Oi /Ot /GL /fp:fast")
+    set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} /LTCG /OPT:REF /OPT:ICF")
+  endif()
+
   # Increase our stack size to 8MB to give us a bit more room and avoid stackoverflow crashes
   set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} /STACK:8388608")
   # disable macros that offend std::numeric_limits<T>::min()/max()
   add_definitions(-DNOMINMAX)
+endif()
+
+# GCC/Clang optimization flags for performance
+if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU" OR "${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang")
+  # Common optimization flags for Release builds
+  set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -O3 -march=native -mtune=native")
+  set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -O3 -march=native -mtune=native")
+
+  # Floating point optimizations (use with caution - may affect numerical precision)
+  if(QGIS_ENABLE_FAST_MATH)
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -ffast-math -funsafe-math-optimizations")
+    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -ffast-math -funsafe-math-optimizations")
+  endif()
+
+  # Link time optimization for better performance
+  set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -fuse-linker-plugin")
+  set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -fuse-linker-plugin")
+  set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE}")
+
+  # Architecture-specific optimizations
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-fopenmp-simd" HAVE_OPENMP_SIMD)
+  if(HAVE_OPENMP_SIMD AND HAVE_OPENMP)
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fopenmp-simd")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fopenmp-simd")
+  endif()
+
+  # Additional performance-oriented flags
+  set(PERFORMANCE_FLAGS "-funroll-loops -fomit-frame-pointer -fipa-pta")
+  set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} ${PERFORMANCE_FLAGS}")
+  set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} ${PERFORMANCE_FLAGS}")
+
+  # Profile-guided optimization support (requires separate build steps)
+  option(ENABLE_PGO "Enable Profile-Guided Optimization" OFF)
+  if(ENABLE_PGO)
+    set(PGO_FLAGS "-fprofile-generate")
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+      if(DEFINED PGO_TRAINING_RUN)
+        set(PGO_FLAGS "-fprofile-use -fprofile-correction")
+      else()
+        set(PGO_FLAGS "-fprofile-generate")
+      endif()
+    endif()
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${PGO_FLAGS}")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${PGO_FLAGS}")
+  endif()
 endif()
 
 if(BUILD_WITH_QT6)
@@ -1128,6 +1218,13 @@ endif()
 
 # whether to install required system libs in the output package
 set(QGIS_INSTALL_SYS_LIBS TRUE CACHE BOOL "If set to TRUE install all required system libs in the output package")
+
+# Performance optimization options
+option(QGIS_ENABLE_FAST_MATH "Enable fast math optimizations (may affect numerical precision)" OFF)
+mark_as_advanced(QGIS_ENABLE_FAST_MATH)
+
+option(ENABLE_PGO "Enable Profile-Guided Optimization support" OFF)
+mark_as_advanced(ENABLE_PGO)
 
 option(ENABLE_UNITY_BUILDS "Enable Unity builds, that is compiling several .cpp files in the same compilation unit (EXPERIMENTAL. Not recommended for production builds)" OFF)
 if (ENABLE_UNITY_BUILDS)

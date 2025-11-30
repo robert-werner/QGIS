@@ -1489,6 +1489,14 @@ class GUI_EXPORT QgsMapCanvas : public QGraphicsView, public QgsExpressionContex
     QPointer<QgsAbstract2DMapController> mMapController;
 
     /**
+     * Smart canvas refresh optimization:
+     * Track when only viewport changes occur vs layer data changes
+     */
+    bool mViewportOnlyMove = false;
+    QgsRectangle mLastViewExtent;
+    QDateTime mLayersChangedTime;
+
+    /**
      * Returns the last cursor position on the canvas in geographical coordinates
      * \since QGIS 3.4
      */

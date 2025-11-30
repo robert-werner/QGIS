@@ -28,6 +28,12 @@
 
 #include <QFile>
 
+#include <atomic>
+
+#ifdef HAVE_OPENMP
+#include <omp.h>
+#endif
+
 #include <cpl_string.h>
 #include <gdalwarper.h>
 
@@ -216,21 +222,58 @@ QgsRasterCalculator::Result QgsRasterCalculator::processCalculation( QgsFeedback
       }
     }
 
-    //read / write line by line
+        //read / write line by line
     QMap<QString, QgsRasterBlock *> _rasterData;
     // Cast to float
     std::vector<float> castedResult( static_cast<size_t>( mNumOutputColumns ), 0 );
     auto rowHeight = mOutputRectangle.height() / mNumOutputRows;
+
+    // Pre-allocate input blocks for thread safety
+    std::vector<std::map<QString, std::unique_ptr<QgsRasterBlock>>> inputBlocksPerThread;
+#ifdef HAVE_OPENMP
+    int maxThreads = omp_get_max_threads();
+    inputBlocksPerThread.resize(maxThreads);
+    for (auto &blocks : inputBlocksPerThread) {
+        for (const auto &entry : uniqueRasterEntries) {
+            blocks[entry.first] = std::make_unique<QgsRasterBlock>();
+        }
+    }
+#else
+    inputBlocksPerThread.resize(1);
+    for (auto &blocks : inputBlocksPerThread) {
+        for (const auto &entry : uniqueRasterEntries) {
+            blocks[entry.first] = std::make_unique<QgsRasterBlock>();
+        }
+    }
+#endif
+
+    // Thread-local error handling
+    std::atomic<bool> calculationError(false);
+
+#ifdef HAVE_OPENMP
+    #pragma omp parallel for schedule(dynamic)
+#endif
     for ( size_t row = 0; row < static_cast<size_t>( mNumOutputRows ); ++row )
     {
+#ifdef HAVE_OPENMP
+      int threadId = omp_get_thread_num();
+#else
+      int threadId = 0;
+#endif
+
       if ( feedback )
       {
-        feedback->setProgress( 100.0 * static_cast<double>( row ) / mNumOutputRows );
+#ifdef HAVE_OPENMP
+#pragma omp critical(progress_update)
+#endif
+        {
+          feedback->setProgress( 100.0 * static_cast<double>( row ) / mNumOutputRows );
+        }
       }
 
       if ( feedback && feedback->isCanceled() )
       {
-        break;
+        continue;  // Cannot break in OpenMP parallel loop
       }
 
       // Calculates the rect for a single row read
@@ -238,21 +281,25 @@ QgsRasterCalculator::Result QgsRasterCalculator::processCalculation( QgsFeedback
       rect.setYMaximum( rect.yMaximum() - rowHeight * row );
       rect.setYMinimum( rect.yMaximum() - rowHeight );
 
-      // Read rows into input blocks
-      for ( auto &layerRef : inputBlocks )
+      auto &currentInputBlocks = inputBlocksPerThread[threadId];
+
+      // Read rows into thread-specific input blocks
+      for ( auto &layerRef : currentInputBlocks )
       {
-        QgsRasterCalculatorEntry ref = uniqueRasterEntries[layerRef.first];
+        const QString &layerName = layerRef.first;
+        std::unique_ptr<QgsRasterBlock> &blockPtr = layerRef.second;
+        QgsRasterCalculatorEntry ref = uniqueRasterEntries[layerName];
         if ( ref.raster->crs() != mOutputCrs )
         {
           QgsRasterProjector proj;
           proj.setCrs( ref.raster->crs(), mOutputCrs, mTransformContext );
           proj.setInput( ref.raster->dataProvider() );
           proj.setPrecision( QgsRasterProjector::Exact );
-          layerRef.second.reset( proj.block( ref.bandNumber, rect, mNumOutputColumns, 1 ) );
+          blockPtr.reset( proj.block( ref.bandNumber, rect, mNumOutputColumns, 1 ) );
         }
         else
         {
-          layerRef.second.reset( ref.raster->dataProvider()->block( ref.bandNumber, rect, mNumOutputColumns, 1 ) );
+          blockPtr.reset( ref.raster->dataProvider()->block( ref.bandNumber, rect, mNumOutputColumns, 1 ) );
         }
       }
 
@@ -260,25 +307,44 @@ QgsRasterCalculator::Result QgsRasterCalculator::processCalculation( QgsFeedback
       QgsRasterMatrix resultMatrix( mNumOutputColumns, 1, nullptr, mNoDataValue );
 
       _rasterData.clear();
-      for ( const auto &layerRef : inputBlocks )
+      for ( const auto &layerRef : currentInputBlocks )
       {
         _rasterData.insert( layerRef.first, layerRef.second.get() );
       }
 
+      std::vector<float> threadResult( static_cast<size_t>( mNumOutputColumns ), 0 );
+
       if ( calcNode->calculate( _rasterData, resultMatrix, 0 ) )
       {
-        std::copy( resultMatrix.data(), resultMatrix.data() + mNumOutputColumns, castedResult.begin() );
-        if ( GDALRasterIO( outputRasterBand, GF_Write, 0, row, mNumOutputColumns, 1, castedResult.data(), mNumOutputColumns, 1, GDT_Float32, 0, 0 ) != CE_None )
+        std::copy( resultMatrix.data(), resultMatrix.data() + mNumOutputColumns, threadResult.begin() );
+#ifdef HAVE_OPENMP
+#pragma omp critical(file_write)
+#endif
         {
-          QgsDebugError( QStringLiteral( "RasterIO error!" ) );
+          if ( GDALRasterIO( outputRasterBand, GF_Write, 0, row, mNumOutputColumns, 1, threadResult.data(), mNumOutputColumns, 1, GDT_Float32, 0, 0 ) != CE_None )
+          {
+            QgsDebugError( QStringLiteral( "RasterIO error!" ) );
+          }
         }
       }
       else
       {
-        //delete the dataset without closing (because it is faster)
-        gdal::fast_delete_and_close( outputDataset, outputDriver, mOutputFile );
-        return QgsRasterCalculator::Result::CalculationError;
+        // Handle error - set flag for main thread
+        calculationError.store(true);
       }
+    }
+
+    // Clean up thread-local blocks
+    inputBlocksPerThread.clear();
+
+    // Check if any thread had an error
+    if (calculationError.load()) {
+      if ( feedback ) {
+        feedback->setProgress( 100.0 );
+      }
+      //delete the dataset without closing (because it is faster)
+      gdal::fast_delete_and_close( outputDataset, outputDriver, mOutputFile );
+      return QgsRasterCalculator::Result::CalculationError;
     }
 
     if ( feedback )

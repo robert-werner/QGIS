@@ -472,6 +472,7 @@ set(QGIS_CORE_SRCS
   qgseventtracing.cpp
   qgsexpressioncontext.cpp
   qgsexpressionfieldbuffer.cpp
+  qgssimdutils.cpp
   qgsfeature.cpp
   qgsfeaturepickermodel.cpp
   qgsfeaturepickermodelbase.cpp
@@ -1157,6 +1158,7 @@ set(QGIS_CORE_HDRS
   qgsexpressioncontext.h
   qgsexpressioncontextgenerator.h
   qgsexpressioncontextscopegenerator.h
+  qgssimdutils.h
   qgsexpressionfieldbuffer.h
   qgsfeature.h
   qgsfeaturepickermodel.h
