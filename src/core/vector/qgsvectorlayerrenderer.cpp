@@ -207,6 +207,25 @@ QgsVectorLayerRenderer::QgsVectorLayerRenderer( QgsVectorLayer *layer, QgsRender
 
   mReadyToCompose = false;
   mPreparationTime = timer.elapsed();
+
+  // Initialize GPU rendering (experimental feature)
+  // Check for experimental GPU rendering flags or environment variable
+  static bool envGpuChecked = false;
+  static bool envGpuEnabled = false;
+  if ( !envGpuChecked )
+  {
+    envGpuChecked = true;
+    QString env = qgetenv( "QGIS_ENABLE_GPU_RENDERING" );
+    envGpuEnabled = !env.isEmpty() && ( env.toInt() == 1 || env.toLower() == "true" || env.toLower() == "yes" );
+  }
+
+  mEnableGpuRendering = envGpuEnabled
+                       || context.customProperties().value( "EnableGpuRendering", false ).toBool();
+
+  if ( mEnableGpuRendering )
+  {
+    mCoordinateProcessor = std::make_unique<QgsOpenCLCoordinateProcessor>();
+  }
 }
 
 QgsVectorLayerRenderer::~QgsVectorLayerRenderer() = default;
@@ -510,8 +529,167 @@ bool QgsVectorLayerRenderer::renderInternal( QgsFeatureRenderer *renderer, int r
 }
 
 
+// GPU-accelerated rendering pathway (experimental)
+void QgsVectorLayerRenderer::drawRendererGpu( QgsFeatureRenderer *renderer, QgsFeatureIterator &fit )
+{
+  QElapsedTimer timer;
+  timer.start();
+
+  const bool isMainRenderer = renderer == mRenderer;
+  QgsRenderContext &context = *renderContext();
+
+  // Check if GPU rendering is available and enabled
+  if (!mEnableGpuRendering || !mCoordinateProcessor || !mCoordinateProcessor->isAvailable()) {
+    // Fall back to CPU rendering
+    drawRenderer(renderer, fit);
+    return;
+  }
+
+  // GPU rendering: collect geometries for batch processing
+  QVector<QgsPointXY> vertices;
+  QMap<QgsSymbol*, QVector<int>> symbolVertexRanges;
+
+  std::unique_ptr< QgsGeometryEngine > clipEngine;
+  if ( mApplyClipFilter ) {
+    clipEngine.reset( QgsGeometry::createGeometryEngine( mClipFilterGeom.constGet() ) );
+    clipEngine->prepareGeometry();
+  }
+
+  if ( mSelectionSymbol && isMainRenderer )
+    mSelectionSymbol->startRender( context, mFields );
+
+  fetchFeaturesForGpuRendering(renderer, fit, vertices, symbolVertexRanges, clipEngine.get());
+
+  // Check if we have enough geometry for GPU acceleration benefit
+  if (vertices.size() < 1000) { // threshold for GPU benefit
+    drawRenderer(renderer, fit); // fallback to CPU
+    return;
+  }
+
+  // GPU coordinate transformation
+  QMatrix4x4 transformMatrix;
+  // Build MVP matrix for coordinate transformation
+  // This would need to match the map canvas projection matrix
+
+  QVector<QVector3D> transformedVertices;
+  if (!mCoordinateProcessor->processCoordinates(vertices, transformMatrix, transformedVertices)) {
+    drawRenderer(renderer, fit); // fallback on failure
+    return;
+  }
+
+  // GPU rendering to FBO (placeholder - needs FBO creation and OpenGL context)
+  renderGeometryToFbo(symbolVertexRanges, transformedVertices);
+
+  // Cache the FBO for pan/zoom reuse
+  // This would connect to the cache system
+
+  // Labels and diagrams still use CPU path
+  if ( isMainRenderer && context.labelingEngine() && ( mLabelProvider || mDiagramProvider ) ) {
+    // TODO: Implement labeling for GPU path
+  }
+
+  if ( mSelectionSymbol && isMainRenderer )
+    mSelectionSymbol->stopRender( context );
+}
+
+void QgsVectorLayerRenderer::fetchFeaturesForGpuRendering(
+    QgsFeatureRenderer *renderer, QgsFeatureIterator &fit,
+    QVector<QgsPointXY> &vertices, QMap<QgsSymbol*, QVector<int>> &symbolVertexRanges,
+    QgsGeometryEngine *clipEngine)
+{
+  const bool isMainRenderer = renderer == mRenderer;
+  QgsRenderContext &context = *renderContext();
+
+  int vertexIndex = 0;
+  QgsFeature fet;
+  while ( fit.nextFeature( fet ) ) {
+    if ( context.renderingStopped() ) {
+      break;
+    }
+
+    if ( !fet.hasGeometry() || fet.geometry().isEmpty() )
+      continue;
+
+    if ( clipEngine && !clipEngine->intersects( fet.geometry().constGet() ) )
+      continue;
+
+    if ( ! mNoSetLayerExpressionContext )
+      context.expressionContext().setFeature( fet );
+
+    const bool featureIsSelected = isMainRenderer && context.showSelection() && mSelectedFeatureIds.contains( fet.id() );
+    if ( featureIsSelected )
+      continue; // Skip selection symbols for GPU rendering (use CPU overlay)
+
+    // Get geometry vertices for GPU processing
+    extractGeometryVertices(fet.geometry(), vertices);
+    int vertexCount = vertices.size() - vertexIndex;
+
+    // Associate with symbol
+    QgsSymbol *sym = renderer->symbolForFeature( fet, context );
+    if ( sym ) {
+      if (!symbolVertexRanges.contains(sym)) {
+        symbolVertexRanges[sym] = QVector<int>();
+      }
+      symbolVertexRanges[sym].append(vertexIndex);
+      symbolVertexRanges[sym].append(vertexCount);
+    }
+
+    vertexIndex += vertexCount;
+  }
+}
+
+void QgsVectorLayerRenderer::extractGeometryVertices(const QgsGeometry &geometry, QVector<QgsPointXY> &vertices)
+{
+  if(geometry.isEmpty()) return;
+
+  // Extract vertices from geometry using proper vertex IDs
+  const QgsAbstractGeometry *geom = geometry.constGet();
+  if (!geom) return;
+
+  // Iterate through all parts, rings, and vertices
+  for (int part = 0; part < geom->partCount(); ++part) {
+    for (int ring = 0; ring < geom->ringCount(part); ++ring) {
+      for (int vertex = 0; vertex < geom->vertexCount(part, ring); ++vertex) {
+        const QgsVertexId vid(part, ring, vertex);
+        const QgsPoint point = geom->vertexAt(vid);
+        vertices.append(QgsPointXY(point.x(), point.y()));
+      }
+    }
+  }
+}
+
+void QgsVectorLayerRenderer::renderGeometryToFbo(
+    const QMap<QgsSymbol*, QVector<int>> &symbolVertexRanges,
+    const QVector<QVector3D> &vertices)
+{
+  // Placeholder: This would create an FBO and render using OpenGL
+  // For now, this is a placeholder for the GPU rendering implementation
+
+  Q_UNUSED(symbolVertexRanges)
+  Q_UNUSED(vertices)
+
+  // TODO: Implement OpenGL rendering to FBO
+  // 1. Create QOpenGLFramebufferObject
+  // 2. Bind FBO and render with OpenGL
+  // 3. Apply symbol styles via shader uniforms
+  // 4. Store FBO in cache for reuse
+
+  // For experimental purposes, we skip actual rendering here
+  // The real implementation would need:
+  // - OpenGL context setup
+  // - Shader programs for different symbol types
+  // - Batch rendering by symbol type
+  // - Mipmapping for zoom levels
+}
+
 void QgsVectorLayerRenderer::drawRenderer( QgsFeatureRenderer *renderer, QgsFeatureIterator &fit )
 {
+  // Check if GPU rendering should be used
+  if (mEnableGpuRendering && mCoordinateProcessor && mCoordinateProcessor->isAvailable()) {
+    drawRendererGpu(renderer, fit);
+    return;
+  }
+
   QElapsedTimer timer;
   timer.start();
   quint64 totalLabelTime = 0;
@@ -1050,4 +1228,3 @@ void QgsVectorLayerRenderer::prepareDiagrams( QgsVectorLayer *layer, QSet<QStrin
     }
   }
 }
-

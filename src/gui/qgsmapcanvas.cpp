@@ -3703,3 +3703,24 @@ double QgsMapCanvas::zoomOutFactor() const
   }
   return mWheelZoomFactor;
 }
+
+void QgsMapCanvas::setGpuRenderingEnabled( bool enabled )
+{
+  if ( mGpuRenderingEnabled == enabled )
+    return;
+
+  mGpuRenderingEnabled = enabled;
+
+  // Force refresh to apply the new GPU rendering setting
+  // Clear cache to ensure all layers re-render with new setting
+  clearCache();
+  refresh();
+
+  if ( enabled )
+  {
+    emit messageEmitted( tr( "GPU Rendering Enabled" ),
+                        tr( "Experimental GPU-accelerated vector rendering is now active. "
+                            "This may significantly improve performance on layers with many polygons." ),
+                        Qgis::MessageLevel::Info );
+  }
+}

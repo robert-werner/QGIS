@@ -1041,6 +1041,26 @@ class GUI_EXPORT QgsMapCanvas : public QGraphicsView, public QgsExpressionContex
      */
     void setZRange( const QgsDoubleRange &range );
 
+    /**
+     * Enables or disables experimental GPU-accelerated rendering for vector layers.
+     *
+     * This feature uses OpenCL and OpenGL to accelerate vector layer rendering,
+     * aiming to achieve 60 FPS during pan/zoom operations on layers with 1M+ polygons.
+     *
+     * \param enabled Whether to enable GPU rendering
+     * \see gpuRenderingEnabled()
+     * \experimental since QGIS 3.xx
+     */
+    void setGpuRenderingEnabled( bool enabled );
+
+    /**
+     * Returns TRUE if experimental GPU-accelerated rendering is enabled for vector layers.
+     *
+     * \see setGpuRenderingEnabled()
+     * \experimental since QGIS 3.xx
+     */
+    bool gpuRenderingEnabled() const { return mGpuRenderingEnabled; }
+
   private slots:
     //! called when current maptool is destroyed
     void mapToolDestroyed();
@@ -1473,6 +1493,9 @@ class GUI_EXPORT QgsMapCanvas : public QGraphicsView, public QgsExpressionContex
     int mBlockItemPositionUpdates = 0;
     int mBlockExtentChangedSignal = 0;
     int mBlockScaleChangedSignal = 0;
+
+    //! Experimental GPU-accelerated rendering flag
+    bool mGpuRenderingEnabled = false;
 
     std::unique_ptr<QgsTemporaryCursorOverride> mTemporaryCursorOverride;
 

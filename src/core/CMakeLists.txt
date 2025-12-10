@@ -1002,6 +1002,9 @@ set(QGIS_CORE_SRCS
   vector/qgsvectorlayerundopassthroughcommand.cpp
   vector/qgsvectorlayerutils.cpp
 
+  vector/qgsopenclcoordinateprocessor.cpp
+  vector/qgsopenclcoordinateprocessor.h
+
   vectortile/qgsarcgisvectortileservicedataprovider.cpp
   vectortile/qgsmapboxglstyleconverter.cpp
   vectortile/qgsmbtilesvectortiledataprovider.cpp

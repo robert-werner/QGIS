@@ -33,6 +33,7 @@ class QgsMapClippingRegion;
 #include <QList>
 #include <QPainter>
 #include <QElapsedTimer>
+#include <QMatrix4x4>
 
 typedef QList<int> QgsAttributeList;
 
@@ -44,9 +45,11 @@ typedef QList<int> QgsAttributeList;
 #include "qgsfeatureid.h"
 
 #include "qgsmaplayerrenderer.h"
+#include "qgsopenclcoordinateprocessor.h"
 
 class QgsVectorLayerLabelProvider;
 class QgsVectorLayerDiagramProvider;
+class QOpenGLFramebufferObject;
 
 /**
  * \ingroup core
@@ -164,6 +167,19 @@ class QgsVectorLayerRenderer : public QgsMapLayerRenderer
     quint64 mPreparationTime = 0;
 
     std::unique_ptr< QgsSymbol > mSelectionSymbol;
+
+    // GPU acceleration support (experimental)
+    bool mEnableGpuRendering = false;
+    std::unique_ptr<QgsOpenCLCoordinateProcessor> mCoordinateProcessor;
+
+    // GPU rendering methods (experimental)
+    void drawRendererGpu( QgsFeatureRenderer *renderer, QgsFeatureIterator &fit );
+    void fetchFeaturesForGpuRendering( QgsFeatureRenderer *renderer, QgsFeatureIterator &fit,
+                                     QVector<QgsPointXY> &vertices, QMap<QgsSymbol*, QVector<int>> &symbolVertexRanges,
+                                     QgsGeometryEngine *clipEngine );
+    void extractGeometryVertices( const QgsGeometry &geometry, QVector<QgsPointXY> &vertices );
+    void renderGeometryToFbo( const QMap<QgsSymbol*, QVector<int>> &symbolVertexRanges,
+                            const QVector<QVector3D> &vertices );
 
 };
 

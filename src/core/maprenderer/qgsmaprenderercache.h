@@ -20,10 +20,16 @@
 #include <QMap>
 #include <QImage>
 #include <QMutex>
+#include <QOpenGLFramebufferObject>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "qgsrectangle.h"
 #include "qgsmaplayer.h"
 #include "qgsmaptopixel.h"
+#include "qgscoordinatetransform.h"
+#include "qgsvectorlayer.h"
 
 
 /**
@@ -47,6 +53,50 @@ class CORE_EXPORT QgsMapRendererCache : public QObject
 {
     Q_OBJECT
   public:
+
+    /**
+     * Flags for cache storage modes
+     */
+    enum CacheMode
+    {
+      ImageCache = 0,  //!< Traditional QImage cache (default)
+      TextureCache = 1 //!< GPU FBO texture cache (experimental)
+    };
+
+    /**
+     * Returns the current cache mode.
+     */
+    CacheMode cacheMode() const { return mCacheMode; }
+
+    /**
+     * Sets the cache mode. This should be called before any caching operations.
+     */
+    void setCacheMode(CacheMode mode) { mCacheMode = mode; }
+
+    /**
+     * Sets the cached FBO texture for a particular \a cacheKey.
+     *
+     * Used for GPU-accelerated caching with mipmapping support.
+     * The FBO should contain the rendered layer content.
+     */
+    void setCacheFbo(const QString &cacheKey, QOpenGLFramebufferObject *fbo,
+                    const QList<QgsMapLayer *> &dependentLayers = QList<QgsMapLayer *>());
+
+    /**
+     * Returns TRUE if the cache contains an FBO texture with the specified \a cacheKey.
+     */
+    bool hasCacheFbo(const QString &cacheKey) const;
+
+    /**
+     * Returns the cached FBO texture for the specified \a cacheKey.
+     * Returns nullptr if not cached.
+     */
+    QOpenGLFramebufferObject *cacheFbo(const QString &cacheKey);
+
+    /**
+     * Returns all cached FBO textures for mipmapped level access.
+     */
+    QMap<QString, QOpenGLFramebufferObject*> cachedFbos() const;
 
     QgsMapRendererCache();
 
@@ -171,15 +221,76 @@ class CORE_EXPORT QgsMapRendererCache : public QObject
      */
     void invalidateCacheForLayer( QgsMapLayer *layer );
 
+    /**
+     * Enhanced vector layer caching methods for pan/zoom optimizations
+     */
+
+    /**
+     * Data structure for vector tiles
+     */
+    struct QgsVectorTile
+    {
+      QString tileId;
+      QImage image;
+      QgsRectangle extent;
+      double scale;
+    };
+
+    /**
+     * Enhanced cache parameters for vector layers
+     */
+    struct VectorCacheEntry
+    {
+      QVector<QgsVectorTile> tiles;            // Tile-based cache for pan efficiency
+      QImage lowResPreview;                    // Quick preview for zoom operations
+      QImage highResImage;                     // Final high-quality
+      QVector<QgsRectangle> dirtyRegions;      // Regions that need refreshing
+      double lastScale;                        // Last rendered scale
+      QList<QgsMapLayer *> dependentLayers;    // Vector layers this cache depends on
+    };
+
+    /**
+     * Sets a cached tile for vector layer rendering. Tiles enable efficient pan operations.
+     */
+    void setVectorTile( const QString &layerId, const QString &tileId, const QImage &image,
+                       const QgsRectangle &extent, const QList<QgsMapLayer *> &dependentLayers );
+
+    /**
+     * Returns cached tiles that overlap with the specified viewport extent.
+     */
+    QVector<QgsVectorTile> getOverlappingTiles( const QString &layerId, const QgsRectangle &viewportExtent );
+
+    /**
+     * Invalidates dirty regions for vector layer changes. More efficient than full cache clear.
+     */
+    void invalidateVectorRegions( const QString &layerId, const QVector<QgsRectangle> &dirtyRegions );
+
+    /**
+     * Creates or returns a low-resolution preview for zoom operations.
+     */
+    QImage getLowResPreview( const QString &layerId, double targetScale, const QgsRectangle &extent );
+
+    /**
+     * Schedules background rendering of high-quality image after showing low-res preview.
+     */
+    void scheduleHighResRender( const QString &layerId, double targetScale, const QgsRectangle &extent );
+
   private slots:
     //! Remove layer (that emitted the signal) from the cache
     void layerRequestedRepaint();
+
+    //! Vector layer specific invalidation slots
+    void onVectorLayerAttributeValueChanged(qint64 fid, int field, const QVariant &value);
+    void onVectorLayerGeometryChanged(qint64 fid, const QgsGeometry &geometry);
+    void onVectorLayerFeatureAdded(qint64 fid);
+    void onVectorLayerFeatureDeleted(qint64 fid);
 
   private:
 
     struct CacheParameters
     {
       QImage cachedImage;
+      QOpenGLFramebufferObject *cachedFbo = nullptr;  // Optional FBO for GPU caching
       QgsWeakMapLayerPointerList dependentLayers;
       QgsRectangle cachedExtent;
       QgsMapToPixel cachedMtp;
@@ -194,6 +305,7 @@ class CORE_EXPORT QgsMapRendererCache : public QObject
     QSet< QgsWeakMapLayerPointer > dependentLayers() const;
 
     mutable QMutex mMutex;
+    CacheMode mCacheMode = ImageCache;  // Cache mode (image vs texture)
     QgsRectangle mExtent;
     QgsMapToPixel mMtp;
 
@@ -203,6 +315,9 @@ class CORE_EXPORT QgsMapRendererCache : public QObject
     QMap<QString, CacheParameters> mCachedImages;
     //! List of all layers on which this cache is currently connected
     QSet< QgsWeakMapLayerPointer > mConnectedLayers;
+
+    //! Enhanced vector layer cache for pan/zoom optimizations
+    QMap<QString, VectorCacheEntry> mVectorCache;  // layerId -> VectorCacheEntry
 };
 
 
